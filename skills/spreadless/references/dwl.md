@@ -22,6 +22,7 @@
 | `04-monitor` | `monitor/restore-monitor` | Window output ownership and restoration of tags and floating geometry after output reconnection |
 | `04-monitor` | `monitor/cascade-restore` | Preservation of original output ownership and saved geometry across cascading disconnections |
 | `04-monitor` | `monitor/output-move` | Floating and saved window geometry offset updates when an active output moves in the layout |
+| `04-monitor` | `monitor/power-wake` | Preferred-mode recovery and automatic wake of asleep outputs on input or session unlock |
 
 Feature patches touch `dwl.c` and declare minimal defaults in `config.def.h` so
 every commit in the queue compiles standalone. `config.h` is not tracked in Git.
@@ -77,7 +78,10 @@ remembered output.
 
 This implementation adapts the community
 [restore-monitor patch](https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/restore-monitor)
-by Eldar Yusupov and 6z7y to dwl 0.9 and wlroots 0.20.
+by Eldar Yusupov and 6z7y to dwl 0.9 and wlroots 0.20. Outputs disabled through
+`wlr-output-power-management-v1` wake on keyboard press, pointer button press,
+scroll, motion, tablet activity or session unlock, and reapply their preferred
+mode if the current mode was cleared while asleep.
 
 ## Status bar
 

@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpreadZhao <spreadzhao@outlook.com>
+Date: Tue, 10 Nov 2026 16:06:09 +0800
+Subject: [PATCH] monitor/power-wake: wake asleep outputs on input and unlock
+
+Reapply the preferred output mode when enabling an output whose current mode was cleared while asleep, update asleep state only after a successful output commit, and wake asleep outputs on keyboard, pointer, tablet or session unlock activity.
+---
+ dwl.c | 53 ++++++++++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 46 insertions(+), 7 deletions(-)
+
+diff --git a/dwl.c b/dwl.c
+index ca1bd19..153dda8 100644
+--- a/dwl.c
++++ b/dwl.c
+@@ -427,6 +427,7 @@ static void setfullscreen(Client *c, int fullscreen);
+ static void setlayout(const Arg *arg);
+ static void setmfact(const Arg *arg);
+ static void setmon(Client *c, Monitor *m, uint32_t newtags);
++static int setmonpower(Monitor *m, int enabled);
+ static void setpsel(struct wl_listener *listener, void *data);
+ static void setsel(struct wl_listener *listener, void *data);
+ static void setup(void);
+@@ -462,6 +463,7 @@ static void urgent(struct wl_listener *listener, void *data);
+ static void view(const Arg *arg);
+ static void virtualkeyboard(struct wl_listener *listener, void *data);
+ static void virtualpointer(struct wl_listener *listener, void *data);
++static void wakeasleepmons(void);
+ static Monitor *xytomon(double x, double y);
+ static void xytonode(double x, double y, struct wlr_surface **psurface,
+ 		Client **pc, LayerSurface **pl, double *nx, double *ny);
+@@ -789,6 +791,7 @@ axisnotify(struct wl_listener *listener, void *data)
+ 	uint32_t mods;
+ 
+ 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++	wakeasleepmons();
+ 
+ 	if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL)
+ 		adir = event->delta > 0 ? AxisDown : AxisUp;
+@@ -911,6 +914,7 @@ buttonpress(struct wl_listener *listener, void *data)
+ 	switch (event->state) {
+ 	case WL_POINTER_BUTTON_STATE_PRESSED:
+ 		cursor_mode = CurPressed;
++		wakeasleepmons();
+ 		selmon = xytomon(cursor->x, cursor->y);
+ 		if (locked)
+ 			break;
+@@ -2201,6 +2205,8 @@ keypress(struct wl_listener *listener, void *data)
+ 	group->mods = wlr_keyboard_get_modifiers(&group->wlr_group->keyboard);
+ 
+ 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED)
++		wakeasleepmons();
+ 
+ 	/* On _press_ if there is no active screen locker,
+ 	 * attempt to process a compositor keybinding. */
+@@ -2495,6 +2501,7 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
+ 
+ 		wlr_cursor_move(cursor, device, dx, dy);
+ 		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++		wakeasleepmons();
+ 
+ 		/* Update selmon (even while dragging a window) */
+ 		if (sloppyfocus)
+@@ -2704,18 +2711,13 @@ void
+ powermgrsetmode(struct wl_listener *listener, void *data)
+ {
+ 	struct wlr_output_power_v1_set_mode_event *event = data;
+-	struct wlr_output_state state = {0};
+ 	Monitor *m = event->output->data;
+ 
+ 	if (!m)
+ 		return;
+ 
+-	m->gamma_lut_changed = 1; /* Reapply gamma LUT when re-enabling the output */
+-	wlr_output_state_set_enabled(&state, event->mode);
+-	wlr_output_commit_state(m->wlr_output, &state);
+-
+-	m->asleep = !event->mode;
+-	updatemons(NULL, NULL);
++	if (setmonpower(m, event->mode))
++		updatemons(NULL, NULL);
+ }
+ 
+ void
+@@ -3037,6 +3039,26 @@ setmon(Client *c, Monitor *m, uint32_t newtags)
+ 	migratemon(c, m, newtags);
+ }
+ 
++int
++setmonpower(Monitor *m, int enabled)
++{
++	struct wlr_output_state state = {0};
++	struct wlr_output_mode *mode;
++	int ok;
++
++	wlr_output_state_init(&state);
++	wlr_output_state_set_enabled(&state, enabled);
++	if (enabled && !m->wlr_output->current_mode
++			&& (mode = wlr_output_preferred_mode(m->wlr_output)))
++		wlr_output_state_set_mode(&state, mode);
++	if ((ok = wlr_output_commit_state(m->wlr_output, &state))) {
++		m->gamma_lut_changed = 1; /* Reapply gamma LUT when re-enabling the output */
++		m->asleep = !enabled;
++	}
++	wlr_output_state_finish(&state);
++	return ok;
++}
++
+ void
+ setpsel(struct wl_listener *listener, void *data)
+ {
+@@ -3535,6 +3557,8 @@ tabletmotion(Tablet *tablet, TabletTool *tool, uint32_t time,
+ 	double sx, sy;
+ 
+ 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++	if (time)
++		wakeasleepmons();
+ 	wlr_cursor_map_input_to_output(cursor, device, NULL);
+ 	if (tablet->output)
+ 		wl_list_for_each(m, &mons, link)
+@@ -3588,6 +3612,7 @@ tabletproximity(struct wl_listener *listener, void *data)
+ 
+ 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
+ 	if (event->state == WLR_TABLET_TOOL_PROXIMITY_IN) {
++		wakeasleepmons();
+ 		tabletmotion(event->tablet->base.data, tool, event->time_msec,
+ 				event->x, event->y, 0, 0);
+ 	} else {
+@@ -3776,6 +3801,7 @@ unlocksession(struct wl_listener *listener, void *data)
+ {
+ 	SessionLock *lock = wl_container_of(listener, lock, unlock);
+ 	destroylock(lock, 1);
++	wakeasleepmons();
+ }
+ 
+ void
+@@ -4083,6 +4109,19 @@ virtualpointer(struct wl_listener *listener, void *data)
+ 	wlr_seat_set_capabilities(seat, seat->capabilities | WL_SEAT_CAPABILITY_POINTER);
+ }
+ 
++void
++wakeasleepmons(void)
++{
++	Monitor *m;
++	int woke = 0;
++
++	wl_list_for_each(m, &mons, link)
++		if (m->asleep && setmonpower(m, 1))
++			woke = 1;
++	if (woke)
++		updatemons(NULL, NULL);
++}
++
+ Monitor *
+ xytomon(double x, double y)
+ {
