@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpreadZhao <spreadzhao@outlook.com>
+Date: Fri, 20 Nov 2026 20:59:38 +0800
+Subject: [PATCH] input/pinch-zoom: forward two-finger pinch gestures
+
+Send pinch events to the Wayland client with pointer focus. Cancel the
+active gesture before changing pointer focus or locking the session.
+
+Based on pointer-gestures-unstable-v1 by wochap:
+https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/pointer-gestures-unstable-v1
+---
+ dwl.c | 77 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
+
+diff --git a/dwl.c b/dwl.c
+index 9281931..9926712 100644
+--- a/dwl.c
++++ b/dwl.c
+@@ -49,6 +49,7 @@
+ #include <wlr/types/wlr_output_swapchain_manager.h>
+ #include <wlr/types/wlr_pointer.h>
+ #include <wlr/types/wlr_pointer_constraints_v1.h>
++#include <wlr/types/wlr_pointer_gestures_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+ #include <wlr/types/wlr_primary_selection.h>
+ #include <wlr/types/wlr_primary_selection_v1.h>
+@@ -403,6 +404,10 @@ static void moveresize(const Arg *arg);
+ static void outputmgrapply(struct wl_listener *listener, void *data);
+ static void outputmgrapplyortest(struct wlr_output_configuration_v1 *config, int test);
+ static void outputmgrtest(struct wl_listener *listener, void *data);
++static void pinchbegin(struct wl_listener *listener, void *data);
++static void pinchend(struct wl_listener *listener, void *data);
++static void pinchfinish(uint32_t time, bool cancelled);
++static void pinchupdate(struct wl_listener *listener, void *data);
+ static void pointerfocus(Client *c, LayerSurface* l, struct wlr_surface *surface,
+ 		double sx, double sy, uint32_t time);
+ static void powermgrsetmode(struct wl_listener *listener, void *data);
+@@ -496,6 +501,9 @@ static struct wlr_ext_foreign_toplevel_list_v1 *foreign_toplevel_list;
+ static struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *ext_foreign_toplevel_image_capture_source_manager_v1;
+ 
+ static struct wlr_pointer_constraints_v1 *pointer_constraints;
++static struct wlr_pointer_gestures_v1 *pointer_gestures;
++static struct wlr_pointer *pinch_pointer;
++static struct wlr_surface *pinch_surface;
+ static struct wlr_relative_pointer_manager_v1 *relative_pointer_mgr;
+ static struct wlr_pointer_constraint_v1 *active_constraint;
+ 
+@@ -539,6 +547,9 @@ static struct wl_listener tablet_tip = {.notify = tablettip};
+ static struct wl_listener cursor_frame = {.notify = cursorframe};
+ static struct wl_listener cursor_motion = {.notify = motionrelative};
+ static struct wl_listener cursor_motion_absolute = {.notify = motionabsolute};
++static struct wl_listener cursor_pinch_begin = {.notify = pinchbegin};
++static struct wl_listener cursor_pinch_end = {.notify = pinchend};
++static struct wl_listener cursor_pinch_update = {.notify = pinchupdate};
+ static struct wl_listener gpu_reset = {.notify = gpureset};
+ static struct wl_listener layout_change = {.notify = updatemons};
+ static struct wl_listener new_idle_inhibitor = {.notify = createidleinhibitor};
+@@ -951,6 +962,7 @@ buttonpress(struct wl_listener *listener, void *data)
+ 		if (!locked && cursor_mode != CurNormal && cursor_mode != CurPressed) {
+ 			cursor_mode = CurNormal;
+ 			/* Update the cursor */
++			pinchfinish(event->time_msec, true);
+ 			wlr_seat_pointer_clear_focus(seat);
+ 			motionnotify(0, NULL, 0, 0, 0, 0);
+ 			/* Drop the window off on its new monitor */
+@@ -1095,6 +1107,9 @@ cleanuplisteners(void)
+ 	wl_list_remove(&tablet_tip.link);
+ 	wl_list_remove(&cursor_motion.link);
+ 	wl_list_remove(&cursor_motion_absolute.link);
++	wl_list_remove(&cursor_pinch_begin.link);
++	wl_list_remove(&cursor_pinch_end.link);
++	wl_list_remove(&cursor_pinch_update.link);
+ 	wl_list_remove(&gpu_reset.link);
+ 	wl_list_remove(&new_idle_inhibitor.link);
+ 	wl_list_remove(&layout_change.link);
+@@ -2274,6 +2289,7 @@ locksession(struct wl_listener *listener, void *data)
+ 	}
+ 	lock = session_lock->data = ecalloc(1, sizeof(*lock));
+ 	focusclient(NULL, 0);
++	pinchfinish(0, true);
+ 
+ 	lock->scene = wlr_scene_tree_create(layers[LyrBlock]);
+ 	cur_lock = lock->lock = session_lock;
+@@ -2648,12 +2664,67 @@ outputmgrtest(struct wl_listener *listener, void *data)
+ 	outputmgrapplyortest(config, 1);
+ }
+ 
++void
++pinchbegin(struct wl_listener *listener, void *data)
++{
++	struct wlr_pointer_pinch_begin_event *event = data;
++
++	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++	if (locked || event->fingers != 2 || !seat->pointer_state.focused_surface)
++		return;
++	pinchfinish(event->time_msec, true);
++
++	pinch_pointer = event->pointer;
++	pinch_surface = seat->pointer_state.focused_surface;
++	wlr_pointer_gestures_v1_send_pinch_begin(pointer_gestures, seat,
++			event->time_msec, event->fingers);
++}
++
++void
++pinchend(struct wl_listener *listener, void *data)
++{
++	struct wlr_pointer_pinch_end_event *event = data;
++
++	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++	if (event->pointer == pinch_pointer)
++		pinchfinish(event->time_msec, event->cancelled);
++}
++
++void
++pinchfinish(uint32_t time, bool cancelled)
++{
++	struct timespec now;
++
++	if (pinch_surface && pinch_surface == seat->pointer_state.focused_surface) {
++		if (!time) {
++			clock_gettime(CLOCK_MONOTONIC, &now);
++			time = now.tv_sec * 1000 + now.tv_nsec / 1000000;
++		}
++		wlr_pointer_gestures_v1_send_pinch_end(pointer_gestures, seat, time, cancelled);
++	}
++	pinch_pointer = NULL;
++	pinch_surface = NULL;
++}
++
++void
++pinchupdate(struct wl_listener *listener, void *data)
++{
++	struct wlr_pointer_pinch_update_event *event = data;
++
++	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
++	if (event->pointer == pinch_pointer && pinch_surface == seat->pointer_state.focused_surface)
++		wlr_pointer_gestures_v1_send_pinch_update(pointer_gestures, seat,
++				event->time_msec, event->dx, event->dy, event->scale, event->rotation);
++}
++
+ void
+ pointerfocus(Client *c, LayerSurface *l, struct wlr_surface *surface, double sx, double sy,
+ 		uint32_t time)
+ {
+ 	struct timespec now;
+ 
++	if (surface != seat->pointer_state.focused_surface)
++		pinchfinish(time, true);
+ 	if (surface != seat->pointer_state.focused_surface && sloppyfocus && time) {
+ 		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
+ 			focusclient(c, 0);
+@@ -3157,6 +3228,9 @@ setup(void)
+ 	wl_signal_add(&pointer_constraints->events.new_constraint, &new_pointer_constraint);
+ 
+ 	relative_pointer_mgr = wlr_relative_pointer_manager_v1_create(dpy);
++	pointer_gestures = wlr_pointer_gestures_v1_create(dpy);
++	if (!pointer_gestures)
++		die("couldn't create pointer gestures");
+ 	tablet_mgr = wlr_tablet_v2_create(dpy);
+ 
+ 	/*
+@@ -3192,6 +3266,9 @@ setup(void)
+ 	wl_signal_add(&cursor->events.button, &cursor_button);
+ 	wl_signal_add(&cursor->events.axis, &cursor_axis);
+ 	wl_signal_add(&cursor->events.frame, &cursor_frame);
++	wl_signal_add(&cursor->events.pinch_begin, &cursor_pinch_begin);
++	wl_signal_add(&cursor->events.pinch_end, &cursor_pinch_end);
++	wl_signal_add(&cursor->events.pinch_update, &cursor_pinch_update);
+ 	wl_signal_add(&cursor->events.tablet_tool_axis, &tablet_axis);
+ 	wl_signal_add(&cursor->events.tablet_tool_button, &tablet_button);
+ 	wl_signal_add(&cursor->events.tablet_tool_proximity, &tablet_proximity);

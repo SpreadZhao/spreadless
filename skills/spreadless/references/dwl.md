@@ -19,13 +19,14 @@
 | `03-input` | `input/primary-selection` | Primary-selection toggle (`enable_primary_selection`) |
 | `03-input` | `input/cursor-size` | Configurable XCursor size (`cursor_size`) |
 | `03-input` | `input/tablet` | Tablet-v2 pen input, pointer emulation, cursor shapes and `TabletRule` output mapping |
+| `03-input` | `input/pinch-zoom` | Two-finger pinch events for zoom in Wayland clients |
 | `04-monitor` | `monitor/restore-monitor` | Window output ownership and restoration of tags and floating geometry after output reconnection |
 | `04-monitor` | `monitor/cascade-restore` | Preservation of original output ownership and saved geometry across cascading disconnections |
 | `04-monitor` | `monitor/output-move` | Floating and saved window geometry offset updates when an active output moves in the layout |
 | `04-monitor` | `monitor/power-wake` | Preferred-mode recovery and automatic wake of asleep outputs on input or session unlock |
 
-Feature patches touch `dwl.c` and declare minimal defaults in `config.def.h` so
-every commit in the queue compiles standalone. `config.h` is not tracked in Git.
+Feature patches add any required defaults to `config.def.h` so every commit in
+the queue compiles standalone.
 
 ## Packaging
 
