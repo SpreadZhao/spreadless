@@ -9,7 +9,7 @@ Subject: [PATCH] input/primary-selection: allow disabling primary selection
  2 files changed, 3 insertions(+)
 
 diff --git a/config.def.h b/config.def.h
-index a6a3bde..2cc595d 100644
+index 56ada03..40ca359 100644
 --- a/config.def.h
 +++ b/config.def.h
 @@ -9,6 +9,7 @@ static const int bypass_surface_visibility = 0;  /* 1 means idle inhibitors will
@@ -21,10 +21,10 @@ index a6a3bde..2cc595d 100644
  static const int topbar                    = 1; /* 0 means bottom bar */
  static const int bar_hpad                  = 2;
 diff --git a/dwl.c b/dwl.c
-index b2b6768..a9830ed 100644
+index 8db6682..9e88ca7 100644
 --- a/dwl.c
 +++ b/dwl.c
-@@ -2890,6 +2890,8 @@ setpsel(struct wl_listener *listener, void *data)
+@@ -2901,6 +2901,8 @@ setpsel(struct wl_listener *listener, void *data)
  	 * ignore such requests if they so choose, but in dwl we always honor them
  	 */
  	struct wlr_seat_request_set_primary_selection_event *event = data;

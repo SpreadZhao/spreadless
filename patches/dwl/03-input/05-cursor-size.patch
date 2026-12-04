@@ -9,7 +9,7 @@ Subject: [PATCH] input/cursor-size: make XCursor size configurable
  2 files changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/config.def.h b/config.def.h
-index 2cc595d..4b40106 100644
+index 40ca359..b59cdbc 100644
 --- a/config.def.h
 +++ b/config.def.h
 @@ -9,6 +9,7 @@ static const int bypass_surface_visibility = 0;  /* 1 means idle inhibitors will
@@ -21,10 +21,10 @@ index 2cc595d..4b40106 100644
  static const int showbar                   = 1; /* 0 means no bar */
  static const int topbar                    = 1; /* 0 means bottom bar */
 diff --git a/dwl.c b/dwl.c
-index a9830ed..7bff5d4 100644
+index 9e88ca7..64f0123 100644
 --- a/dwl.c
 +++ b/dwl.c
-@@ -3070,8 +3070,12 @@ setup(void)
+@@ -3081,8 +3081,12 @@ setup(void)
  	 * Xcursor themes to source cursor images from and makes sure that cursor
  	 * images are available at all scale factors on the screen (necessary for
  	 * HiDPI support). Scaled cursors will be loaded with each output. */

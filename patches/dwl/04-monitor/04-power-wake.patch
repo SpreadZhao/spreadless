@@ -9,10 +9,10 @@ Reapply the preferred output mode when enabling an output whose current mode was
  1 file changed, 46 insertions(+), 7 deletions(-)
 
 diff --git a/dwl.c b/dwl.c
-index ca1bd19..153dda8 100644
+index 25be23b..52c643a 100644
 --- a/dwl.c
 +++ b/dwl.c
-@@ -427,6 +427,7 @@ static void setfullscreen(Client *c, int fullscreen);
+@@ -435,6 +435,7 @@ static void setfullscreen(Client *c, int fullscreen);
  static void setlayout(const Arg *arg);
  static void setmfact(const Arg *arg);
  static void setmon(Client *c, Monitor *m, uint32_t newtags);
@@ -20,7 +20,7 @@ index ca1bd19..153dda8 100644
  static void setpsel(struct wl_listener *listener, void *data);
  static void setsel(struct wl_listener *listener, void *data);
  static void setup(void);
-@@ -462,6 +463,7 @@ static void urgent(struct wl_listener *listener, void *data);
+@@ -471,6 +472,7 @@ static void urgent(struct wl_listener *listener, void *data);
  static void view(const Arg *arg);
  static void virtualkeyboard(struct wl_listener *listener, void *data);
  static void virtualpointer(struct wl_listener *listener, void *data);
@@ -28,7 +28,7 @@ index ca1bd19..153dda8 100644
  static Monitor *xytomon(double x, double y);
  static void xytonode(double x, double y, struct wlr_surface **psurface,
  		Client **pc, LayerSurface **pl, double *nx, double *ny);
-@@ -789,6 +791,7 @@ axisnotify(struct wl_listener *listener, void *data)
+@@ -807,6 +809,7 @@ axisnotify(struct wl_listener *listener, void *data)
  	uint32_t mods;
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
@@ -36,7 +36,7 @@ index ca1bd19..153dda8 100644
  
  	if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL)
  		adir = event->delta > 0 ? AxisDown : AxisUp;
-@@ -911,6 +914,7 @@ buttonpress(struct wl_listener *listener, void *data)
+@@ -929,6 +932,7 @@ buttonpress(struct wl_listener *listener, void *data)
  	switch (event->state) {
  	case WL_POINTER_BUTTON_STATE_PRESSED:
  		cursor_mode = CurPressed;
@@ -44,7 +44,7 @@ index ca1bd19..153dda8 100644
  		selmon = xytomon(cursor->x, cursor->y);
  		if (locked)
  			break;
-@@ -2201,6 +2205,8 @@ keypress(struct wl_listener *listener, void *data)
+@@ -2189,6 +2193,8 @@ keypress(struct wl_listener *listener, void *data)
  	group->mods = wlr_keyboard_get_modifiers(&group->wlr_group->keyboard);
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
@@ -53,15 +53,15 @@ index ca1bd19..153dda8 100644
  
  	/* On _press_ if there is no active screen locker,
  	 * attempt to process a compositor keybinding. */
-@@ -2495,6 +2501,7 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
+@@ -2486,6 +2492,7 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
  
  		wlr_cursor_move(cursor, device, dx, dy);
  		wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 +		wakeasleepmons();
  
  		/* Update selmon (even while dragging a window) */
- 		if (sloppyfocus)
-@@ -2704,18 +2711,13 @@ void
+ 		if (sloppyfocus && cursor_mode != CurDivider)
+@@ -2781,18 +2788,13 @@ void
  powermgrsetmode(struct wl_listener *listener, void *data)
  {
  	struct wlr_output_power_v1_set_mode_event *event = data;
@@ -82,7 +82,7 @@ index ca1bd19..153dda8 100644
  }
  
  void
-@@ -3037,6 +3039,26 @@ setmon(Client *c, Monitor *m, uint32_t newtags)
+@@ -3119,6 +3121,26 @@ setmon(Client *c, Monitor *m, uint32_t newtags)
  	migratemon(c, m, newtags);
  }
  
@@ -109,7 +109,7 @@ index ca1bd19..153dda8 100644
  void
  setpsel(struct wl_listener *listener, void *data)
  {
-@@ -3535,6 +3557,8 @@ tabletmotion(Tablet *tablet, TabletTool *tool, uint32_t time,
+@@ -3623,6 +3645,8 @@ tabletmotion(Tablet *tablet, TabletTool *tool, uint32_t time,
  	double sx, sy;
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
@@ -118,7 +118,7 @@ index ca1bd19..153dda8 100644
  	wlr_cursor_map_input_to_output(cursor, device, NULL);
  	if (tablet->output)
  		wl_list_for_each(m, &mons, link)
-@@ -3588,6 +3612,7 @@ tabletproximity(struct wl_listener *listener, void *data)
+@@ -3676,6 +3700,7 @@ tabletproximity(struct wl_listener *listener, void *data)
  
  	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
  	if (event->state == WLR_TABLET_TOOL_PROXIMITY_IN) {
@@ -126,7 +126,7 @@ index ca1bd19..153dda8 100644
  		tabletmotion(event->tablet->base.data, tool, event->time_msec,
  				event->x, event->y, 0, 0);
  	} else {
-@@ -3776,6 +3801,7 @@ unlocksession(struct wl_listener *listener, void *data)
+@@ -3873,6 +3898,7 @@ unlocksession(struct wl_listener *listener, void *data)
  {
  	SessionLock *lock = wl_container_of(listener, lock, unlock);
  	destroylock(lock, 1);
@@ -134,7 +134,7 @@ index ca1bd19..153dda8 100644
  }
  
  void
-@@ -4083,6 +4109,19 @@ virtualpointer(struct wl_listener *listener, void *data)
+@@ -4180,6 +4206,19 @@ virtualpointer(struct wl_listener *listener, void *data)
  	wlr_seat_set_capabilities(seat, seat->capabilities | WL_SEAT_CAPABILITY_POINTER);
  }
  

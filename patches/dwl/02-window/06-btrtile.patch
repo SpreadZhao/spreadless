@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: julmajustus <julmajustus@tutanota.com>
+Date: Fri, 4 Dec 2026 22:07:26 +0800
+Subject: [PATCH] window/btrtile: split focused tiles and drag their shared
+ dividers
+
+Adapted from https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/btrtile. Keep one tree per output and share the right-button gesture with tile and floating clients.
+---
+ Makefile     |   4 +-
+ btrtile.h    | 221 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ config.def.h |   1 +
+ dwl.c        |  21 ++++-
+ 4 files changed, 242 insertions(+), 5 deletions(-)
+ create mode 100644 btrtile.h
+
+diff --git a/Makefile b/Makefile
+index 09ae285..bc34335 100644
+--- a/Makefile
++++ b/Makefile
+@@ -17,7 +17,7 @@ DWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEV
+ LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
+ 
+ all: dwl
+-dwl: dwl.c client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
++dwl: dwl.c btrtile.h client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
+ 	ext-image-copy-capture-v1-protocol.h \
+ 	pointer-constraints-unstable-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h \
+ 	wlr-output-power-management-unstable-v1-protocol.h xdg-shell-protocol.h
+@@ -55,7 +55,7 @@ clean:
+ 
+ dist: clean
+ 	mkdir -p dwl-$(VERSION)
+-	cp -R LICENSE* Makefile CHANGELOG.md README.md client.h config.def.h \
++	cp -R LICENSE* Makefile CHANGELOG.md README.md btrtile.h client.h config.def.h \
+ 		config.mk protocols dwl.1 dwl.c ime.h util.h dwl.desktop \
+ 		dwl-$(VERSION)
+ 	tar -caf dwl-$(VERSION).tar.gz dwl-$(VERSION)
+diff --git a/btrtile.h b/btrtile.h
+new file mode 100644
+index 0000000..9368bcd
+--- /dev/null
++++ b/btrtile.h
+@@ -0,0 +1,221 @@
++/* ************************************************************************** */
++/*                                                 @@@            @@@@@@@@    */
++/*                                                  @@@          @@@@@@@@@@   */
++/*                                                   @@!         @@!   @@@@   */
++/*                                                    !@!        !@!  @!@!@   */
++/*   btrtile.h                                         @!!       @!@ @! !@!   */
++/*                                                      !!!      !@!!!  !!!   */
++/*   By: julmajustus <julmajustus@tutanota.com>          !!:     !!:!   !!!   */
++/*                                                        ::!    :!:    !:!   */
++/*   Created: 2024/12/15 00:26:07 by julmajustus           ::    ::::::: ::   */
++/*   Updated: 2026/09/21 21:20:08 by julmajustus            : :   : : :  :    */
++/*                                                                            */
++/* ************************************************************************** */
++
++/* Each monitor owns a split tree. Hidden leaves retain their place and ratio. */
++struct LayoutNode {
++	LayoutNode *parent, *first, *second;
++	Client *client;
++	int vertical;
++	double ratio;
++	struct wlr_box box;
++	int64_t minwidth, minheight;
++};
++
++static LayoutNode *grab_split;
++
++static LayoutNode **
++node_slot(Monitor *m, LayoutNode *node)
++{
++	if (!node->parent)
++		return &m->root;
++	return node == node->parent->first ? &node->parent->first : &node->parent->second;
++}
++
++static void
++remove_leaf(Client *c)
++{
++	LayoutNode *leaf = c->node, *parent, *sibling;
++
++	if (!leaf)
++		return;
++	if ((parent = leaf->parent)) {
++		sibling = leaf == parent->first ? parent->second : parent->first;
++		*node_slot(c->mon, parent) = sibling;
++		sibling->parent = parent->parent;
++		if (grab_split == parent)
++			grab_split = NULL;
++		free(parent);
++	} else {
++		c->mon->root = NULL;
++	}
++	c->node = NULL;
++	free(leaf);
++}
++
++static void
++insert_leaf(Monitor *m, Client *c)
++{
++	Client *target;
++	LayoutNode *old = m->root, *split, *leaf = ecalloc(1, sizeof(*leaf));
++	struct wlr_box box = m->w;
++	int first;
++
++	leaf->client = c;
++	c->node = leaf;
++	if (!old) {
++		m->root = leaf;
++		leaf->box = box;
++		return;
++	}
++	wl_list_for_each(target, &fstack, flink) {
++		if (target != c && VISIBLEON(target, m) && target->node
++				&& !target->isfloating && !target->isfullscreen) {
++			old = target->node;
++			box = old->box;
++			break;
++		}
++	}
++	split = ecalloc(1, sizeof(*split));
++	split->vertical = box.width >= box.height;
++	split->ratio = 0.5;
++	first = split->vertical ? cursor->x < box.x + box.width / 2.0
++			: cursor->y < box.y + box.height / 2.0;
++	split->first = first ? leaf : old;
++	split->second = first ? old : leaf;
++	*node_slot(m, old) = split;
++	split->parent = old->parent;
++	old->parent = leaf->parent = split;
++}
++
++static void
++measure_node(LayoutNode *n, Monitor *m)
++{
++	LayoutNode *a = n->first, *b = n->second;
++	Client *c = n->client;
++	struct wlr_box min = {0}, max = {0};
++
++	if (c) {
++		n->minwidth = n->minheight = 0;
++		if (VISIBLEON(c, m) && !c->isfloating && !c->isfullscreen) {
++			client_get_size_hints(c, &max, &min);
++			n->minwidth = MAX(1, min.width) + 2 * (int64_t)c->bw;
++			n->minheight = MAX(1, min.height) + 2 * (int64_t)c->bw;
++		}
++		return;
++	}
++	measure_node(a, m);
++	measure_node(b, m);
++	n->minwidth = n->vertical ? a->minwidth + b->minwidth : MAX(a->minwidth, b->minwidth);
++	n->minheight = n->vertical ? MAX(a->minheight, b->minheight) : a->minheight + b->minheight;
++}
++
++static void
++place_node(LayoutNode *n, struct wlr_box box)
++{
++	LayoutNode *a = n->first, *b = n->second;
++	struct wlr_box first = box, second = box;
++	int extent, pos;
++	int64_t amin, bmin;
++
++	n->box = box;
++	if (!n->minwidth)
++		return;
++	if (n->client) {
++		resize(n->client, box, 0);
++		return;
++	}
++	if (!a->minwidth || !b->minwidth) {
++		place_node(a->minwidth ? a : b, box);
++		return;
++	}
++	extent = n->vertical ? box.width : box.height;
++	amin = n->vertical ? a->minwidth : a->minheight;
++	bmin = n->vertical ? b->minwidth : b->minheight;
++	pos = (int)round(n->ratio * extent);
++	if (amin <= extent - bmin)
++		pos = MAX((int)amin, MIN(pos, extent - (int)bmin));
++	if (n->vertical) {
++		first.width = pos;
++		second.x += pos;
++		second.width -= pos;
++	} else {
++		first.height = pos;
++		second.y += pos;
++		second.height -= pos;
++	}
++	place_node(a, first);
++	place_node(b, second);
++}
++
++static void
++btrtile(Monitor *m)
++{
++	Client *c;
++
++	wl_list_for_each_reverse(c, &clients, link) {
++		if (VISIBLEON(c, m) && !c->isfloating && !c->isfullscreen && !c->node) {
++			if (m->root) {
++				measure_node(m->root, m);
++				place_node(m->root, m->w);
++			}
++			insert_leaf(m, c);
++		}
++	}
++	if (m->root) {
++		measure_node(m->root, m);
++		place_node(m->root, m->w);
++	}
++}
++
++static int
++grab_btrsplit(Client *c)
++{
++	LayoutNode *child, *p;
++	struct wlr_box leaf;
++	double pos, edge, pointer, distance, nearest = HUGE_VAL;
++
++	grab_split = NULL;
++	if (!c->node)
++		return 0;
++	leaf = c->node->box;
++	for (child = c->node; (p = child->parent); child = p) {
++		if (!p->first->minwidth || !p->second->minwidth)
++			continue;
++		if (p->vertical) {
++			pos = p->second->box.x;
++			edge = child == p->first ? leaf.x + leaf.width : leaf.x;
++			pointer = cursor->x;
++		} else {
++			pos = p->second->box.y;
++			edge = child == p->first ? leaf.y + leaf.height : leaf.y;
++			pointer = cursor->y;
++		}
++		distance = fabs(pointer - pos);
++		if (edge == pos && distance < nearest) {
++			nearest = distance;
++			grab_split = p;
++			divider_offset = pointer - pos;
++		}
++	}
++	if (!grab_split)
++		return 0;
++	wlr_cursor_set_xcursor(cursor, cursor_mgr, grab_split->vertical ? "ew-resize" : "ns-resize");
++	return 1;
++}
++
++static void
++drag_btrsplit(Monitor *m)
++{
++	LayoutNode *p = grab_split;
++	double pos, extent;
++
++	if (!p || !p->first->minwidth || !p->second->minwidth)
++		return;
++	pos = p->vertical ? cursor->x - p->box.x : cursor->y - p->box.y;
++	extent = p->vertical ? p->box.width : p->box.height;
++	if (extent > 0) {
++		p->ratio = MAX(0.05, MIN((pos - divider_offset) / extent, 0.95));
++		arrange(m);
++	}
++}
+diff --git a/config.def.h b/config.def.h
+index 50f705b..d1fd2cb 100644
+--- a/config.def.h
++++ b/config.def.h
+@@ -44,6 +44,7 @@ static const Layout layouts[] = {
+ 	{ "[]=",      tile },
+ 	{ "><>",      NULL },    /* no layout function means floating behavior */
+ 	{ "[M]",      monocle },
++	{ "|w|",      btrtile },
+ };
+ 
+ /* monitors */
+diff --git a/dwl.c b/dwl.c
+index 9501b31..2d68323 100644
+--- a/dwl.c
++++ b/dwl.c
+@@ -123,6 +123,7 @@ typedef struct {
+ 	unsigned int click;
+ } Button;
+ 
++typedef struct LayoutNode LayoutNode;
+ typedef struct Monitor Monitor;
+ typedef struct {
+ 	/* Must keep this field first */
+@@ -169,6 +170,7 @@ typedef struct {
+ 	unsigned int bw;
+ 	uint32_t tags;
+ 	int isfloating, isurgent, isfullscreen;
++	LayoutNode *node;
+ } Client;
+ 
+ typedef struct {
+@@ -222,6 +224,7 @@ typedef struct {
+ } Buffer;
+ 
+ struct Monitor {
++	LayoutNode *root;
+ 	struct wl_list link;
+ 	struct wlr_output *wlr_output;
+ 	struct wlr_scene_output *scene_output;
+@@ -305,6 +308,7 @@ static bool bufdatabegin(struct wlr_buffer *buffer, uint32_t flags,
+ static void bufdataend(struct wlr_buffer *buffer);
+ static Buffer *bufmon(Monitor *m);
+ static void bufrelease(struct wl_listener *listener, void *data);
++static void btrtile(Monitor *m);
+ static void buttonpress(struct wl_listener *listener, void *data);
+ static void capturerequest(struct wl_listener *listener, void *data);
+ static void chvt(const Arg *arg);
+@@ -541,6 +545,7 @@ static struct wlr_xwayland *xwayland;
+ 
+ /* attempt to encapsulate suck into one file */
+ #include "client.h"
++#include "btrtile.h"
+ 
+ #include "ime.h"
+ 
+@@ -2366,6 +2371,10 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
+ 		if (!time || !m || !VISIBLEON(grabc, m) || grabc->isfloating || grabc->isfullscreen
+ 				|| m->lt[m->sellt] != grab_layout || m->w.width <= 0)
+ 			return;
++		if (grab_layout->arrange == btrtile) {
++			drag_btrsplit(m);
++			return;
++		}
+ 		ratio = (float)((cursor->x - divider_offset - m->w.x) / m->w.width);
+ 		m->mfact = MAX(0.1f, MIN(ratio, 0.9f));
+ 		arrange(m);
+@@ -2428,12 +2437,17 @@ moveresize(const Arg *arg)
+ 
+ 	m = grabc->mon;
+ 	if (arg->ui == CurResize && !grabc->isfloating && m && m->lt[m->sellt]->arrange) {
+-		if (m->lt[m->sellt]->arrange == tile && m->nmaster && tiledcount(m) > m->nmaster) {
+-			cursor_mode = CurDivider;
+-			grab_layout = m->lt[m->sellt];
++		grab_layout = m->lt[m->sellt];
++		if (grab_layout->arrange == btrtile) {
++			if (!grab_btrsplit(grabc))
++				return;
++		} else {
++			if (grab_layout->arrange != tile || !m->nmaster || tiledcount(m) <= m->nmaster)
++				return;
+ 			divider_offset = cursor->x - (m->w.x + roundf(m->mfact * m->w.width));
+ 			wlr_cursor_set_xcursor(cursor, cursor_mgr, "ew-resize");
+ 		}
++		cursor_mode = CurDivider;
+ 		return;
+ 	}
+ 
+@@ -2848,6 +2862,7 @@ setmon(Client *c, Monitor *m, uint32_t newtags)
+ 		cursor_mode = CurNormal;
+ 		grabc = NULL;
+ 	}
++	remove_leaf(c);
+ 	c->mon = m;
+ 	c->prev = c->geom;
+ 

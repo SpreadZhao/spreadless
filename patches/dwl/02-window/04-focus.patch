@@ -10,7 +10,7 @@ Subject: [PATCH] window/focus: disable sloppy focus and follow windows across
  2 files changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/config.def.h b/config.def.h
-index 11fb021..d0edbd7 100644
+index 6e183b4..6841d12 100644
 --- a/config.def.h
 +++ b/config.def.h
 @@ -4,7 +4,7 @@
@@ -23,10 +23,10 @@ index 11fb021..d0edbd7 100644
  static const unsigned int borderpx         = 1;  /* border pixel of windows */
  static const unsigned int snap             = 32; /* snap pixel */
 diff --git a/dwl.c b/dwl.c
-index e6616a9..bb0ed26 100644
+index b648fc1..2a49087 100644
 --- a/dwl.c
 +++ b/dwl.c
-@@ -3293,8 +3293,10 @@ void
+@@ -3289,8 +3289,10 @@ void
  tagmon(const Arg *arg)
  {
  	Client *sel = focustop(selmon);
@@ -37,4 +37,4 @@ index e6616a9..bb0ed26 100644
 +	}
  }
  
- void
+ int

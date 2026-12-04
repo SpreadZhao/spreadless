@@ -13,7 +13,7 @@ https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/pointer-gestures-un
  1 file changed, 77 insertions(+)
 
 diff --git a/dwl.c b/dwl.c
-index 9281931..9926712 100644
+index 6678519..d99d459 100644
 --- a/dwl.c
 +++ b/dwl.c
 @@ -49,6 +49,7 @@
@@ -24,7 +24,7 @@ index 9281931..9926712 100644
  #include <wlr/types/wlr_presentation_time.h>
  #include <wlr/types/wlr_primary_selection.h>
  #include <wlr/types/wlr_primary_selection_v1.h>
-@@ -403,6 +404,10 @@ static void moveresize(const Arg *arg);
+@@ -406,6 +407,10 @@ static void moveresize(const Arg *arg);
  static void outputmgrapply(struct wl_listener *listener, void *data);
  static void outputmgrapplyortest(struct wlr_output_configuration_v1 *config, int test);
  static void outputmgrtest(struct wl_listener *listener, void *data);
@@ -35,7 +35,7 @@ index 9281931..9926712 100644
  static void pointerfocus(Client *c, LayerSurface* l, struct wlr_surface *surface,
  		double sx, double sy, uint32_t time);
  static void powermgrsetmode(struct wl_listener *listener, void *data);
-@@ -496,6 +501,9 @@ static struct wlr_ext_foreign_toplevel_list_v1 *foreign_toplevel_list;
+@@ -500,6 +505,9 @@ static struct wlr_ext_foreign_toplevel_list_v1 *foreign_toplevel_list;
  static struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *ext_foreign_toplevel_image_capture_source_manager_v1;
  
  static struct wlr_pointer_constraints_v1 *pointer_constraints;
@@ -45,7 +45,7 @@ index 9281931..9926712 100644
  static struct wlr_relative_pointer_manager_v1 *relative_pointer_mgr;
  static struct wlr_pointer_constraint_v1 *active_constraint;
  
-@@ -539,6 +547,9 @@ static struct wl_listener tablet_tip = {.notify = tablettip};
+@@ -545,6 +553,9 @@ static struct wl_listener tablet_tip = {.notify = tablettip};
  static struct wl_listener cursor_frame = {.notify = cursorframe};
  static struct wl_listener cursor_motion = {.notify = motionrelative};
  static struct wl_listener cursor_motion_absolute = {.notify = motionabsolute};
@@ -55,15 +55,15 @@ index 9281931..9926712 100644
  static struct wl_listener gpu_reset = {.notify = gpureset};
  static struct wl_listener layout_change = {.notify = updatemons};
  static struct wl_listener new_idle_inhibitor = {.notify = createidleinhibitor};
-@@ -951,6 +962,7 @@ buttonpress(struct wl_listener *listener, void *data)
- 		if (!locked && cursor_mode != CurNormal && cursor_mode != CurPressed) {
+@@ -959,6 +970,7 @@ buttonpress(struct wl_listener *listener, void *data)
+ 			int drop = cursor_mode != CurDivider;
  			cursor_mode = CurNormal;
  			/* Update the cursor */
 +			pinchfinish(event->time_msec, true);
  			wlr_seat_pointer_clear_focus(seat);
  			motionnotify(0, NULL, 0, 0, 0, 0);
  			/* Drop the window off on its new monitor */
-@@ -1095,6 +1107,9 @@ cleanuplisteners(void)
+@@ -1105,6 +1117,9 @@ cleanuplisteners(void)
  	wl_list_remove(&tablet_tip.link);
  	wl_list_remove(&cursor_motion.link);
  	wl_list_remove(&cursor_motion_absolute.link);
@@ -73,7 +73,7 @@ index 9281931..9926712 100644
  	wl_list_remove(&gpu_reset.link);
  	wl_list_remove(&new_idle_inhibitor.link);
  	wl_list_remove(&layout_change.link);
-@@ -2274,6 +2289,7 @@ locksession(struct wl_listener *listener, void *data)
+@@ -2247,6 +2262,7 @@ locksession(struct wl_listener *listener, void *data)
  	}
  	lock = session_lock->data = ecalloc(1, sizeof(*lock));
  	focusclient(NULL, 0);
@@ -81,7 +81,7 @@ index 9281931..9926712 100644
  
  	lock->scene = wlr_scene_tree_create(layers[LyrBlock]);
  	cur_lock = lock->lock = session_lock;
-@@ -2648,12 +2664,67 @@ outputmgrtest(struct wl_listener *listener, void *data)
+@@ -2654,12 +2670,67 @@ outputmgrtest(struct wl_listener *listener, void *data)
  	outputmgrapplyortest(config, 1);
  }
  
@@ -149,7 +149,7 @@ index 9281931..9926712 100644
  	if (surface != seat->pointer_state.focused_surface && sloppyfocus && time) {
  		if (c && (!client_is_unmanaged(c) || client_wants_focus(c))) {
  			focusclient(c, 0);
-@@ -3157,6 +3228,9 @@ setup(void)
+@@ -3168,6 +3239,9 @@ setup(void)
  	wl_signal_add(&pointer_constraints->events.new_constraint, &new_pointer_constraint);
  
  	relative_pointer_mgr = wlr_relative_pointer_manager_v1_create(dpy);
@@ -159,7 +159,7 @@ index 9281931..9926712 100644
  	tablet_mgr = wlr_tablet_v2_create(dpy);
  
  	/*
-@@ -3192,6 +3266,9 @@ setup(void)
+@@ -3203,6 +3277,9 @@ setup(void)
  	wl_signal_add(&cursor->events.button, &cursor_button);
  	wl_signal_add(&cursor->events.axis, &cursor_axis);
  	wl_signal_add(&cursor->events.frame, &cursor_frame);

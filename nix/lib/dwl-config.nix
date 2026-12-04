@@ -77,8 +77,8 @@ let
         arrange = "monocle";
       }
       {
-        symbol = "[D]";
-        arrange = "deck";
+        symbol = "|w|";
+        arrange = "btrtile";
       }
     ];
     monrules = [

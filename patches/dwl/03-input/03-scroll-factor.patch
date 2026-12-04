@@ -9,7 +9,7 @@ Subject: [PATCH] input/scroll-factor: scale touchpad finger scroll delta
  2 files changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/config.def.h b/config.def.h
-index 9fcd372..a6a3bde 100644
+index 285a70e..56ada03 100644
 --- a/config.def.h
 +++ b/config.def.h
 @@ -73,6 +73,7 @@ static const int repeat_delay = 600;
@@ -21,10 +21,10 @@ index 9fcd372..a6a3bde 100644
  static const int tap_and_drag = 1;
  static const int drag_lock = 1;
 diff --git a/dwl.c b/dwl.c
-index 5065dfd..b2b6768 100644
+index 756d161..8db6682 100644
 --- a/dwl.c
 +++ b/dwl.c
-@@ -756,7 +756,9 @@ axisnotify(struct wl_listener *listener, void *data)
+@@ -763,7 +763,9 @@ axisnotify(struct wl_listener *listener, void *data)
  
  	/* Notify the client with pointer focus of the axis event. */
  	wlr_seat_pointer_notify_axis(seat,

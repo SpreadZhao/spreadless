@@ -8,11 +8,12 @@
 | `01-bar` | `bar/barcolors` | Status text `^fg(RRGGBB)` and `^bg(RRGGBB)` color markup |
 | `01-bar` | `bar/usable-area` | Bar geometry refresh before arranging layers and client usable areas |
 | `01-bar` | `bar/scene-cleanup` | Scene output teardown before destroying monitor layers and bar buffers |
-| `02-window` | `window/deck-layout` | Deck (`[D]`) layout and 50% default master ratio |
+| `02-window` | `window/dragmfact` | Drag the master divider in `tile` (50% default master width) |
 | `02-window` | `window/cycle-layout` | Layout cycling across non-null layouts |
 | `02-window` | `window/float-rules` | Application matching and monitor-relative floating window geometry |
 | `02-window` | `window/focus` | Focus policy (`sloppyfocus = 0`) and focus retention when moving clients across outputs |
 | `02-window` | `window/border` | Focused, unfocused and fullscreen border widths with fixed client content size |
+| `02-window` | `window/btrtile` | Binary split layout and pointer resizing of adjacent tiles |
 | `03-input` | `input/numlock` | NumLock activation on keyboard initialization |
 | `03-input` | `input/pointer-config` | Separate touchpad and mouse libinput natural-scrolling and acceleration settings |
 | `03-input` | `input/scroll-factor` | Touchpad finger scroll delta scaling (`touchpad_scroll_factor`) |
@@ -67,6 +68,26 @@ emitting `{ ${key}, ${action} },` entries in `keys[]`. `buttons` takes
 `"mod, button, func, arg, click"` strings for `buttons[]`, and `axes` takes
 `"mod, dir, func, arg"` strings for `axes[]` (or emits `{0},` when empty). Direct
 package overrides accept `settings` or a complete `config.h` through `conf`.
+
+## Tiled resizing
+
+By default, `Mod+Space` cycles through `tile`, `monocle` and `btrtile` (`|w|`).
+Hold Mod and drag with the right mouse button to resize a window. In `tile`,
+this adjusts the width of the master area. In `btrtile`, start the drag inside
+a window near the divider you want to move. Both layouts keep the window tiled.
+In `monocle`, the tile fills the usable area even during a right-button drag.
+The same gesture resizes a floating window freely. Hold Mod and click the
+middle mouse button to toggle floating.
+
+In `btrtile`, a new window splits the most recently focused visible tile.
+Wide tiles split left and right, tall tiles split top and bottom, and the new
+window takes the side closest to the pointer.
+
+The mouse bindings adapt Palanix's
+[dragmfact](https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/dragmfact)
+and julmajustus's
+[btrtile](https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/btrtile)
+patches for dwl 0.9.
 
 ## Output reconnection
 
