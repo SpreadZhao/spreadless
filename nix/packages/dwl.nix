@@ -22,13 +22,10 @@
   settings ? { },
   conf ? null,
   upstreamSrc ? ../../upstream/dwl,
-  patchesDir ? ../../patches/dwl,
 }:
 
 let
   dwlConfig = import ../lib/dwl-config.nix { inherit lib; };
-  readPatches = import ../lib/patches.nix { inherit lib; };
-  patchFiles = readPatches patchesDir;
   resolvedConf = if conf != null then conf else dwlConfig.renderConfig settings;
   configFile =
     if builtins.isPath resolvedConf || lib.isDerivation resolvedConf then
@@ -41,7 +38,7 @@ stdenv.mkDerivation {
   version = "0.9";
 
   src = upstreamSrc;
-  patches = patchFiles;
+  patches = import ../lib/patches.nix { inherit lib; } ../../patches/dwl;
 
   nativeBuildInputs = [
     installShellFiles

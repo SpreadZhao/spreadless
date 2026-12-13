@@ -5,12 +5,9 @@
   settings ? { },
   conf ? null,
   upstreamSrc ? ../../upstream/slstatus,
-  patchesDir ? ../../patches/slstatus,
 }:
 let
   slstatusConfig = import ../lib/slstatus-config.nix { inherit lib; };
-  readPatches = import ../lib/patches.nix { inherit lib; };
-  patchFiles = readPatches patchesDir;
   resolvedConf = if conf != null then conf else slstatusConfig.renderConfig settings;
   configFile =
     if builtins.isPath resolvedConf || lib.isDerivation resolvedConf then
@@ -20,7 +17,7 @@ let
 in
 (slstatus.override {
   conf = null;
-  patches = patchFiles;
+  patches = import ../lib/patches.nix { inherit lib; } ../../patches/slstatus;
 }).overrideAttrs
   (previous: {
     pname = "spread-slstatus";

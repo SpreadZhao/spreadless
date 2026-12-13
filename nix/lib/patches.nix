@@ -4,7 +4,7 @@ let
   collectPatches =
     dir:
     let
-      entries = if builtins.pathExists dir then builtins.readDir dir else { };
+      entries = builtins.readDir dir;
       names = lib.sort builtins.lessThan (builtins.attrNames entries);
     in
     lib.concatMap (
