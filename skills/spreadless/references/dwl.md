@@ -25,6 +25,8 @@
 | `04-monitor` | `monitor/cascade-restore` | Preservation of original output ownership and saved geometry across cascading disconnections |
 | `04-monitor` | `monitor/output-move` | Floating and saved window geometry offset updates when an active output moves in the layout |
 | `04-monitor` | `monitor/power-wake` | Preferred-mode recovery and automatic wake of asleep outputs on input or session unlock |
+| `05-control` | `control/placement` | Tag snapshots and hidden placement for a supplied Wayland connection |
+| `05-control` | `control/transient-seat` | Transient seats and window-relative virtual input |
 
 Feature patches add any required defaults to `config.def.h` so every commit in
 the queue compiles standalone.
@@ -68,6 +70,33 @@ emitting `{ ${key}, ${action} },` entries in `keys[]`. `buttons` takes
 `"mod, button, func, arg, click"` strings for `buttons[]`, and `axes` takes
 `"mod, dir, func, arg"` strings for `axes[]` (or emits `{0},` when empty). Direct
 package overrides accept `settings` or a complete `config.h` through `conf`.
+
+## Window control
+
+The dwl package builds `tools/dwlctl.c` against the compositor's
+`dwl-control-v1.xml`. Use `lswt --json` for window identifiers and titles,
+`grim -T ID FILE` for capture, and `wlr-randr --json` for output geometry.
+
+- `dwlctl state` prints output and window records. Tag values are decimal
+  bitmasks. Bit 0 represents tag 1. Match window identifiers to `lswt`.
+- `dwlctl spawn PROGRAM [ARGS...]` passes a Wayland connection to a new
+  process and prints its first mapped window ID. The client chooses a hidden
+  tag with the fewest windows across all outputs. If every tag is visible,
+  the command exits without starting the program.
+  Use a native Wayland process that consumes `WAYLAND_SOCKET`. Launchers
+  that reuse an existing application may bypass placement.
+- `dwlctl key ID -- TEXT` and `dwlctl key ID -M ctrl -k s -m ctrl` run
+  `wtype` on the target's seat. `dwlctl pointer ID X Y click` and
+  `dwlctl pointer ID X Y scroll 5` use `wlrctl`. Coordinates are relative to
+  the target surface in logical units. Both helpers must be on the caller's
+  `PATH`.
+
+Applications started with `dwlctl spawn` keep a private seat for the lifetime
+of their Wayland connection. For other native Wayland windows, `dwlctl`
+creates a temporary seat through `ext-transient-seat-v1` for each input
+command. The application must bind the new seat to receive input. Helper
+events bypass dwl's primary cursor and bindings. XWayland windows do not
+support isolated input.
 
 ## Tiled resizing
 

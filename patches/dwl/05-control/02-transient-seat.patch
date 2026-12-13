@@ -1,0 +1,574 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpreadZhao <spreadzhao@outlook.com>
+Date: Sun, 13 Dec 2026 16:59:22 +0800
+Subject: [PATCH] control/transient-seat: route virtual devices to a window on
+ an independent seat
+
+---
+ Makefile                     |   4 +-
+ control.h                    |  72 +++++++-
+ dwl.c                        |  13 +-
+ protocols/dwl-control-v1.xml |  15 ++
+ transient.h                  | 328 +++++++++++++++++++++++++++++++++++
+ 5 files changed, 427 insertions(+), 5 deletions(-)
+ create mode 100644 transient.h
+
+diff --git a/Makefile b/Makefile
+index 52aa3e4..3f0a693 100644
+--- a/Makefile
++++ b/Makefile
+@@ -17,7 +17,7 @@ DWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEV
+ LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
+ 
+ all: dwl
+-dwl: control.h dwl-control-v1-protocol.h dwl-control-v1-protocol.c dwl.c btrtile.h client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
++dwl: transient.h control.h dwl-control-v1-protocol.h dwl-control-v1-protocol.c dwl.c btrtile.h client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
+ 	ext-image-copy-capture-v1-protocol.h \
+ 	pointer-constraints-unstable-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h \
+ 	wlr-output-power-management-unstable-v1-protocol.h xdg-shell-protocol.h
+@@ -59,7 +59,7 @@ clean:
+ 
+ dist: clean
+ 	mkdir -p dwl-$(VERSION)
+-	cp -R LICENSE* Makefile CHANGELOG.md README.md btrtile.h client.h control.h config.def.h \
++	cp -R LICENSE* Makefile CHANGELOG.md README.md btrtile.h client.h control.h transient.h config.def.h \
+ 		config.mk protocols dwl.1 dwl.c ime.h util.h dwl.desktop \
+ 		dwl-$(VERSION)
+ 	tar -caf dwl-$(VERSION).tar.gz dwl-$(VERSION)
+diff --git a/control.h b/control.h
+index 01762bc..429266e 100644
+--- a/control.h
++++ b/control.h
+@@ -4,6 +4,7 @@
+ typedef struct {
+ 	struct wl_listener destroy, owner;
+ 	struct wl_resource *control;
++	Transient *extra;
+ 	uint32_t tag;
+ 	int mapped;
+ 	char output[];
+@@ -22,6 +23,7 @@ forgetplacement(struct wl_listener *listener, void *data)
+ 	Placement *p = wl_container_of(listener, p, destroy);
+ 	if (p->control)
+ 		wl_list_remove(&p->owner.link);
++	wlr_seat_destroy(p->extra->seat);
+ 	free(p);
+ }
+ 
+@@ -69,6 +71,10 @@ place(struct wl_client *client, struct wl_resource *resource, int fd,
+ 	p = ecalloc(1, sizeof(*p) + strlen(output) + 1);
+ 	strcpy(p->output, output);
+ 	p->tag = tag;
++	/* Some toolkits only bind seats in their initial registry roundtrip. */
++	p->extra = newtransient(NULL, app);
++	wlr_seat_set_capabilities(p->extra->seat,
++			WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
+ 	p->control = resource;
+ 	p->owner.notify = forgetowner;
+ 	wl_resource_add_destroy_listener(resource, &p->owner);
+@@ -108,10 +114,71 @@ placehidden(Client *c)
+ 	return 1;
+ }
+ 
++static void
++targetinput(struct wl_client *client, struct wl_resource *resource, int fd,
++		struct wl_resource *seat_resource, const char *identifier, int32_t x, int32_t y)
++{
++	struct wlr_seat_client *sc;
++	Placement *p;
++	struct wl_client *helper;
++	Transient *t;
++	Route *r;
++	Client *c;
++	double sx, sy;
++	int keyboard = x == -1 && y == -1;
++
++	if (locked)
++		goto fail;
++	wl_list_for_each(c, &clients, link) {
++		if (!c->foreign_toplevel_handle || strcmp(c->foreign_toplevel_handle->identifier, identifier))
++			continue;
++		if (client_is_x11(c)) {
++			close(fd);
++			wl_resource_post_error(resource, 0, "XWayland cannot isolate input seats");
++			return;
++		}
++		if (!keyboard && !wlr_xdg_surface_surface_at(c->surface.xdg, x, y, &sx, &sy))
++			goto fail;
++		if ((p = placement(c))) {
++			t = p->extra;
++		} else {
++			if (!seat_resource || !(sc = wlr_seat_client_from_resource(seat_resource))
++					|| sc->seat == seat || !(t = sc->seat->data) || t->owner != client)
++				goto fail;
++			wlr_seat_set_capabilities(t->seat, keyboard ? WL_SEAT_CAPABILITY_KEYBOARD
++					: WL_SEAT_CAPABILITY_POINTER);
++		}
++		if (t->busy)
++			goto fail;
++		sc = wlr_seat_client_for_wl_client(t->seat, c->surface.xdg->client->client);
++		if (!sc || wl_list_empty(keyboard ? &sc->keyboards : &sc->pointers)) {
++			close(fd);
++			dwl_control_v1_send_pending(resource);
++			return;
++		}
++		if (!(helper = wl_client_create(dpy, fd)))
++			goto fail;
++		t->busy = 1;
++		if (t->target != c)
++			retarget(t, c);
++		t->x = x;
++		t->y = y;
++		r = ecalloc(1, sizeof(*r));
++		r->t = t;
++		r->disconnect.notify = disconnectroute;
++		wl_client_add_destroy_listener(helper, &r->disconnect);
++		LISTEN(&t->seat->events.destroy, &r->destroy, endroute);
++		return;
++	}
++fail:
++	close(fd);
++	wl_resource_post_error(resource, 0, "invalid seat, window or point, or session locked");
++}
++
+ static void
+ bindcontrol(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+ {
+-	static const struct dwl_control_v1_interface impl = { .place = place };
++	static const struct dwl_control_v1_interface impl = { .place = place, .target = targetinput };
+ 	struct wl_resource *r = wl_resource_create(client, &dwl_control_v1_interface, version, id);
+ 	Monitor *m;
+ 	Client *c;
+@@ -131,5 +198,6 @@ bindcontrol(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+ 		if (c->mon && c->foreign_toplevel_handle)
+ 			dwl_control_v1_send_window(r, c->foreign_toplevel_handle->identifier,
+ 					c->mon->wlr_output->name, c->tags,
+-					seat->keyboard_state.focused_surface == client_surface(c), client_is_x11(c));
++					seat->keyboard_state.focused_surface == client_surface(c),
++					client_is_x11(c), placement(c) != NULL);
+ }
+diff --git a/dwl.c b/dwl.c
+index 74f31a5..f4022c4 100644
+--- a/dwl.c
++++ b/dwl.c
+@@ -568,6 +568,7 @@ static struct wl_listener gpu_reset = {.notify = gpureset};
+ static struct wl_listener layout_change = {.notify = updatemons};
+ static struct wl_listener new_idle_inhibitor = {.notify = createidleinhibitor};
+ static struct wl_listener new_input_device = {.notify = inputdevice};
++static struct wl_listener new_transient_seat;
+ static struct wl_listener new_virtual_keyboard = {.notify = virtualkeyboard};
+ static struct wl_listener new_virtual_pointer = {.notify = virtualpointer};
+ static struct wl_listener new_pointer_constraint = {.notify = createpointerconstraint};
+@@ -611,6 +612,7 @@ static struct wlr_xwayland *xwayland;
+ #include "btrtile.h"
+ 
+ #include "ime.h"
++#include "transient.h"
+ #include "control.h"
+ 
+ /* function implementations */
+@@ -1138,6 +1140,7 @@ cleanuplisteners(void)
+ 	wl_list_remove(&layout_change.link);
+ 	wl_list_remove(&new_input_device.link);
+ 	wl_list_remove(&new_virtual_keyboard.link);
++	wl_list_remove(&new_transient_seat.link);
+ 	wl_list_remove(&new_virtual_pointer.link);
+ 	wl_list_remove(&new_pointer_constraint.link);
+ 	wl_list_remove(&new_output.link);
+@@ -3384,6 +3387,9 @@ setup(void)
+             &new_virtual_pointer);
+ 
+ 	seat = wlr_seat_create(dpy, "seat0");
++	wl_display_set_global_filter(dpy, seatfilter, NULL);
++	LISTEN(&wlr_transient_seat_manager_v1_create(dpy)->events.create_seat,
++			&new_transient_seat, createtransient);
+ 	if (!wl_global_create(dpy, &dwl_control_v1_interface, 1, NULL, bindcontrol))
+ 		die("wl_global_create dwl_control_v1");
+ 	wl_signal_add(&seat->events.request_set_cursor, &request_cursor);
+@@ -4188,7 +4194,10 @@ virtualkeyboard(struct wl_listener *listener, void *data)
+ {
+ 	struct wlr_virtual_keyboard_v1 *kb = data;
+ 	/* virtual keyboards shouldn't share keyboard group */
+-	KeyboardGroup *group = createkeyboardgroup();
++	KeyboardGroup *group;
++	if (routekeyboard(kb))
++		return;
++	group = createkeyboardgroup();
+ 	group->virtual_keyboard = &kb->keyboard;
+ 	/* Set the keymap to match the group keymap */
+ 	wlr_keyboard_set_keymap(&kb->keyboard, group->wlr_group->keyboard.keymap);
+@@ -4205,6 +4214,8 @@ virtualpointer(struct wl_listener *listener, void *data)
+ 	struct wlr_virtual_pointer_v1_new_pointer_event *event = data;
+ 	struct wlr_input_device *device = &event->new_pointer->pointer.base;
+ 
++	if (routepointer(event))
++		return;
+ 	wlr_cursor_attach_input_device(cursor, device);
+ 	if (event->suggested_output)
+ 		wlr_cursor_map_input_to_output(cursor, device, event->suggested_output);
+diff --git a/protocols/dwl-control-v1.xml b/protocols/dwl-control-v1.xml
+index 1b54116..5f5fdf8 100644
+--- a/protocols/dwl-control-v1.xml
++++ b/protocols/dwl-control-v1.xml
+@@ -16,6 +16,7 @@
+       <arg name="tag_mask" type="uint"/>
+       <arg name="focused" type="uint"/>
+       <arg name="x11" type="uint"/>
++      <arg name="private_seat" type="uint"/>
+     </event>
+     <request name="place">
+       <arg name="fd" type="fd"/>
+@@ -25,5 +26,19 @@
+     <event name="mapped">
+       <arg name="id_string" type="string"/>
+     </event>
++    <request name="target">
++      <description summary="route a helper connection to a transient seat">
++        A null seat selects the application's private seat. Pass (-1, -1)
++        for keyboard input or surface-local coordinates for pointer input.
++        On pending the fd is discarded. Retry with a new fd once the target
++        application has had time to bind the new seat.
++      </description>
++      <arg name="fd" type="fd"/>
++      <arg name="seat" type="object" interface="wl_seat" allow-null="true"/>
++      <arg name="id_string" type="string"/>
++      <arg name="x" type="int"/>
++      <arg name="y" type="int"/>
++    </request>
++    <event name="pending"/>
+   </interface>
+ </protocol>
+diff --git a/transient.h b/transient.h
+new file mode 100644
+index 0000000..d8ded80
+--- /dev/null
++++ b/transient.h
+@@ -0,0 +1,328 @@
++#include <wlr/types/wlr_transient_seat_v1.h>
++
++/* A transient seat has its own focus, with no compositor bindings or desktop cursor. */
++typedef struct {
++	struct wlr_seat *seat;
++	struct wl_client *owner, *private_client;
++	int busy;
++	struct wl_listener destroy, unmap;
++	Client *target;
++	double x, y;
++} Transient;
++
++typedef struct {
++	Transient *t;
++	struct wlr_keyboard *keyboard;
++	struct wl_listener destroy, unplug;
++	struct wl_listener key, modifiers, motion, absolute, button, axis, frame;
++} VirtualInput;
++
++static void
++untarget(struct wl_listener *listener, void *data)
++{
++	Transient *t = wl_container_of(listener, t, unmap);
++	wl_list_remove(&t->unmap.link);
++	t->target = NULL;
++	wlr_seat_keyboard_clear_focus(t->seat);
++	wlr_seat_pointer_clear_focus(t->seat);
++}
++
++static void
++retarget(Transient *t, Client *c)
++{
++	if (t->target)
++		untarget(&t->unmap, NULL);
++	t->target = c;
++	LISTEN(&c->foreign_toplevel_handle->events.destroy, &t->unmap, untarget);
++	client_set_suspended(c, 0);
++}
++
++static void
++destroytransient(struct wl_listener *listener, void *data)
++{
++	Transient *t = wl_container_of(listener, t, destroy);
++	if (t->target)
++		wl_list_remove(&t->unmap.link);
++	wl_list_remove(&t->destroy.link);
++	t->seat->data = NULL;
++	free(t);
++}
++
++/* wlr_seat_create advertises the global before returning the new seat. */
++static struct wl_client *publishing;
++
++static bool
++seatfilter(const struct wl_client *client, const struct wl_global *global, void *data)
++{
++	struct wlr_seat *s;
++	Transient *t;
++
++	if (wl_global_get_interface(global) != &wl_seat_interface)
++		return true;
++	if (publishing)
++		return client == publishing;
++	s = wl_global_get_user_data(global);
++	t = s ? s->data : NULL;
++	return !t || !t->private_client || t->private_client == client;
++}
++
++static Transient *
++newtransient(struct wl_client *owner, struct wl_client *app)
++{
++	static unsigned int serial;
++	Transient *t;
++	char name[32];
++
++	t = ecalloc(1, sizeof(*t));
++	t->owner = owner;
++	snprintf(name, sizeof(name), "transient-%u", ++serial);
++	publishing = t->private_client = app;
++	t->seat = wlr_seat_create(dpy, name);
++	publishing = NULL;
++	t->seat->data = t;
++	LISTEN(&t->seat->events.destroy, &t->destroy, destroytransient);
++	return t;
++}
++
++static void
++createtransient(struct wl_listener *listener, void *data)
++{
++	struct wlr_transient_seat_v1 *request = data;
++
++	if (locked)
++		wlr_transient_seat_v1_deny(request);
++	else
++		wlr_transient_seat_v1_ready(request,
++				newtransient(wl_resource_get_client(request->resource), NULL)->seat);
++}
++
++static void
++freeinput(VirtualInput *v)
++{
++	struct wl_listener *listeners[] = { &v->destroy, &v->unplug, &v->key, &v->modifiers,
++		&v->motion, &v->absolute, &v->button, &v->axis, &v->frame };
++	size_t i;
++	for (i = 0; i < LENGTH(listeners); i++)
++		if (listeners[i]->notify)
++			wl_list_remove(&listeners[i]->link);
++	free(v);
++}
++
++static void
++unpluginput(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, unplug);
++	freeinput(v);
++}
++
++static void
++destroyinput(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, destroy);
++	freeinput(v);
++}
++
++static VirtualInput *
++newinput(Transient *t, struct wlr_input_device *device)
++{
++	VirtualInput *v = ecalloc(1, sizeof(*v));
++	v->t = t;
++	LISTEN(&device->events.destroy, &v->unplug, unpluginput);
++	LISTEN(&t->seat->events.destroy, &v->destroy, destroyinput);
++	return v;
++}
++
++static int
++transientfocus(Transient *t, struct wlr_keyboard *kb)
++{
++	if (locked || !t->target || !kb->keymap)
++		return 0;
++	wlr_seat_set_keyboard(t->seat, kb);
++	wlr_seat_keyboard_notify_enter(t->seat, client_surface(t->target),
++			NULL, 0, &kb->modifiers);
++	return 1;
++}
++
++static void
++transientkey(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, key);
++	struct wlr_keyboard_key_event *e = data;
++	struct wlr_keyboard *kb = v->keyboard;
++	if (transientfocus(v->t, kb))
++		wlr_seat_keyboard_notify_key(v->t->seat, e->time_msec, e->keycode, e->state);
++}
++
++static void
++transientmods(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, modifiers);
++	struct wlr_keyboard *kb = v->keyboard;
++	if (transientfocus(v->t, kb))
++		wlr_seat_keyboard_notify_modifiers(v->t->seat, &kb->modifiers);
++}
++
++static int
++transientpoint(Transient *t, uint32_t time)
++{
++	struct wlr_surface *s;
++	double x, y;
++
++	if (locked || !t->target)
++		return 0;
++	s = wlr_xdg_surface_surface_at(t->target->surface.xdg, t->x, t->y, &x, &y);
++	if (!s) {
++		wlr_seat_pointer_notify_clear_focus(t->seat);
++		return 0;
++	}
++	wlr_seat_pointer_notify_enter(t->seat, s, x, y);
++	wlr_seat_pointer_notify_motion(t->seat, time, x, y);
++	return 1;
++}
++
++static void
++transientmotion(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, motion);
++	struct wlr_pointer_motion_event *e = data;
++	v->t->x += e->delta_x;
++	v->t->y += e->delta_y;
++	transientpoint(v->t, e->time_msec);
++}
++
++static void
++transientabsolute(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, absolute);
++	struct wlr_pointer_motion_absolute_event *e = data;
++	if (!v->t->target)
++		return;
++	v->t->x = e->x * client_surface(v->t->target)->current.width;
++	v->t->y = e->y * client_surface(v->t->target)->current.height;
++	transientpoint(v->t, e->time_msec);
++}
++
++static void
++transientbutton(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, button);
++	struct wlr_pointer_button_event *e = data;
++	if (transientpoint(v->t, e->time_msec))
++		wlr_seat_pointer_notify_button(v->t->seat, e->time_msec, e->button, e->state);
++}
++
++static void
++transientaxis(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, axis);
++	struct wlr_pointer_axis_event *e = data;
++	if (transientpoint(v->t, e->time_msec))
++		wlr_seat_pointer_notify_axis(v->t->seat, e->time_msec, e->orientation,
++				e->delta, e->delta_discrete, e->source, e->relative_direction);
++}
++
++static void
++transientframe(struct wl_listener *listener, void *data)
++{
++	VirtualInput *v = wl_container_of(listener, v, frame);
++	if (!locked && v->t->target)
++		wlr_seat_pointer_notify_frame(v->t->seat);
++}
++
++/* wtype and wlrctl choose a seat themselves. Pin their connection explicitly. */
++typedef struct {
++	Transient *t;
++	struct wl_listener disconnect, destroy;
++} Route;
++
++static void
++disconnectroute(struct wl_listener *listener, void *data)
++{
++	Route *r = wl_container_of(listener, r, disconnect);
++	if (r->t) {
++		Client *c = r->t->target;
++		struct timespec now;
++		/* A hidden window has no output to finish its pending frame. */
++		if (c && !locked && !VISIBLEON(c, c->mon)) {
++			clock_gettime(CLOCK_MONOTONIC, &now);
++			wlr_surface_send_frame_done(client_surface(c), &now);
++		}
++		r->t->busy = 0;
++		wl_list_remove(&r->destroy.link);
++	}
++	free(r);
++}
++
++static void
++endroute(struct wl_listener *listener, void *data)
++{
++	Route *r = wl_container_of(listener, r, destroy);
++	r->t = NULL;
++	wl_list_remove(&r->destroy.link);
++}
++
++static int
++routeinput(struct wl_resource *resource, struct wlr_seat *requested, Transient **t)
++{
++	struct wl_client *client = wl_resource_get_client(resource);
++	struct wl_listener *l = wl_client_get_destroy_listener(client, disconnectroute);
++	Route *r;
++
++	if (l) {
++		r = wl_container_of(l, r, disconnect);
++		*t = r->t;
++		if (!*t || !(*t)->target || locked) {
++			*t = NULL;
++			wl_client_post_implementation_error(client, "input target unavailable");
++		}
++		return 1;
++	}
++	if (!requested || requested == seat)
++		return 0;
++	*t = requested->data;
++	if (!*t || (*t)->owner != client) {
++		*t = NULL;
++		wl_client_post_implementation_error(client, "transient seat belongs to another client");
++		return 1;
++	}
++	if (!(*t)->target && focused_client && !client_is_x11(focused_client) && !locked)
++		retarget(*t, focused_client);
++	return 1;
++}
++
++static int
++routekeyboard(struct wlr_virtual_keyboard_v1 *kb)
++{
++	VirtualInput *v;
++	Transient *t;
++	if (!routeinput(kb->resource, kb->seat, &t))
++		return 0;
++	if (t) {
++		wlr_seat_set_capabilities(t->seat, t->seat->capabilities | WL_SEAT_CAPABILITY_KEYBOARD);
++		v = newinput(t, &kb->keyboard.base);
++		v->keyboard = &kb->keyboard;
++		LISTEN(&kb->keyboard.events.key, &v->key, transientkey);
++		LISTEN(&kb->keyboard.events.modifiers, &v->modifiers, transientmods);
++	}
++	return 1;
++}
++
++static int
++routepointer(struct wlr_virtual_pointer_v1_new_pointer_event *event)
++{
++	struct wlr_pointer *p = &event->new_pointer->pointer;
++	Transient *t;
++	VirtualInput *v;
++	if (!routeinput(event->new_pointer->resource, event->suggested_seat, &t))
++		return 0;
++	if (t) {
++		wlr_seat_set_capabilities(t->seat, t->seat->capabilities | WL_SEAT_CAPABILITY_POINTER);
++		v = newinput(t, &p->base);
++		LISTEN(&p->events.motion, &v->motion, transientmotion);
++		LISTEN(&p->events.motion_absolute, &v->absolute, transientabsolute);
++		LISTEN(&p->events.button, &v->button, transientbutton);
++		LISTEN(&p->events.axis, &v->axis, transientaxis);
++		LISTEN(&p->events.frame, &v->frame, transientframe);
++	}
++	return 1;
++}

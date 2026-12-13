@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SpreadZhao <spreadzhao@outlook.com>
+Date: Sun, 13 Dec 2026 16:55:12 +0800
+Subject: [PATCH] control/placement: report tag masks and place new Wayland
+ connections on hidden tags
+
+---
+ Makefile                     |  12 ++--
+ control.h                    | 135 +++++++++++++++++++++++++++++++++++
+ dwl.c                        |   5 ++
+ protocols/dwl-control-v1.xml |  29 ++++++++
+ 4 files changed, 177 insertions(+), 4 deletions(-)
+ create mode 100644 control.h
+ create mode 100644 protocols/dwl-control-v1.xml
+
+diff --git a/Makefile b/Makefile
+index bc34335..52aa3e4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -17,11 +17,11 @@ DWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(DWLCPPFLAGS) $(DWLDEV
+ LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
+ 
+ all: dwl
+-dwl: dwl.c btrtile.h client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
++dwl: control.h dwl-control-v1-protocol.h dwl-control-v1-protocol.c dwl.c btrtile.h client.h config.h ime.h util.h config.mk cursor-shape-v1-protocol.h \
+ 	ext-image-copy-capture-v1-protocol.h \
+ 	pointer-constraints-unstable-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h \
+ 	wlr-output-power-management-unstable-v1-protocol.h xdg-shell-protocol.h
+-	$(CC) dwl.c $(DWLCFLAGS) $(LDFLAGS) $(LDLIBS) -o $@
++	$(CC) dwl.c dwl-control-v1-protocol.c $(DWLCFLAGS) $(LDFLAGS) $(LDLIBS) -o $@
+ 
+ # wayland-scanner is a tool which generates C headers and rigging for Wayland
+ # protocols, which are specified in XML. wlroots requires you to rig these up
+@@ -29,6 +29,10 @@ dwl: dwl.c btrtile.h client.h config.h ime.h util.h config.mk cursor-shape-v1-pr
+ WAYLAND_SCANNER   = `$(PKG_CONFIG) --variable=wayland_scanner wayland-scanner`
+ WAYLAND_PROTOCOLS = `$(PKG_CONFIG) --variable=pkgdatadir wayland-protocols`
+ 
++dwl-control-v1-protocol.h: protocols/dwl-control-v1.xml
++	$(WAYLAND_SCANNER) server-header $< $@
++dwl-control-v1-protocol.c: protocols/dwl-control-v1.xml
++	$(WAYLAND_SCANNER) private-code $< $@
+ cursor-shape-v1-protocol.h:
+ 	$(WAYLAND_SCANNER) enum-header \
+ 		$(WAYLAND_PROTOCOLS)/staging/cursor-shape/cursor-shape-v1.xml $@
+@@ -51,11 +55,11 @@ xdg-shell-protocol.h:
+ config.h:
+ 	cp config.def.h $@
+ clean:
+-	rm -f dwl *.o *-protocol.h
++	rm -f dwl *.o *-protocol.h dwl-control-v1-protocol.c
+ 
+ dist: clean
+ 	mkdir -p dwl-$(VERSION)
+-	cp -R LICENSE* Makefile CHANGELOG.md README.md btrtile.h client.h config.def.h \
++	cp -R LICENSE* Makefile CHANGELOG.md README.md btrtile.h client.h control.h config.def.h \
+ 		config.mk protocols dwl.1 dwl.c ime.h util.h dwl.desktop \
+ 		dwl-$(VERSION)
+ 	tar -caf dwl-$(VERSION).tar.gz dwl-$(VERSION)
+diff --git a/control.h b/control.h
+new file mode 100644
+index 0000000..01762bc
+--- /dev/null
++++ b/control.h
+@@ -0,0 +1,135 @@
++#include "dwl-control-v1-protocol.h"
++
++/* Tie placement to one Wayland connection, even when two launches share an app ID. */
++typedef struct {
++	struct wl_listener destroy, owner;
++	struct wl_resource *control;
++	uint32_t tag;
++	int mapped;
++	char output[];
++} Placement;
++
++static void
++forgetowner(struct wl_listener *listener, void *data)
++{
++	Placement *p = wl_container_of(listener, p, owner);
++	p->control = NULL;
++}
++
++static void
++forgetplacement(struct wl_listener *listener, void *data)
++{
++	Placement *p = wl_container_of(listener, p, destroy);
++	if (p->control)
++		wl_list_remove(&p->owner.link);
++	free(p);
++}
++
++static Placement *
++placement(Client *c)
++{
++	struct wl_listener *l;
++	Placement *p;
++
++	if (client_is_x11(c))
++		return NULL;
++	l = wl_client_get_destroy_listener(c->surface.xdg->client->client, forgetplacement);
++	return l ? wl_container_of(l, p, destroy) : NULL;
++}
++
++static Monitor *
++hiddenoutput(const char *name, uint32_t tag)
++{
++	Monitor *m;
++
++	wl_list_for_each(m, &mons, link)
++		if (m->wlr_output->enabled && !strcmp(name, m->wlr_output->name)
++				&& !(tag & m->tagset[m->seltags]))
++			return m;
++	return NULL;
++}
++
++static void
++place(struct wl_client *client, struct wl_resource *resource, int fd,
++		const char *output, uint32_t tag)
++{
++	Placement *p;
++	struct wl_client *app;
++
++	if (locked || !(tag & TAGMASK) || (tag & (tag - 1)) || !hiddenoutput(output, tag)) {
++		close(fd);
++		wl_resource_post_error(resource, 0, "output or hidden tag unavailable");
++		return;
++	}
++	if (!(app = wl_client_create(dpy, fd))) {
++		close(fd);
++		wl_resource_post_no_memory(resource);
++		return;
++	}
++	p = ecalloc(1, sizeof(*p) + strlen(output) + 1);
++	strcpy(p->output, output);
++	p->tag = tag;
++	p->control = resource;
++	p->owner.notify = forgetowner;
++	wl_resource_add_destroy_listener(resource, &p->owner);
++	p->destroy.notify = forgetplacement;
++	wl_client_add_destroy_listener(app, &p->destroy);
++}
++
++static int
++placehidden(Client *c)
++{
++	Placement *p = placement(c);
++	Monitor *m;
++
++	if (!p)
++		return 0;
++	/* applyrules also runs on the initial commit, before mapping. */
++	if (!client_surface(c)->mapped)
++		return 1;
++	if (!(m = hiddenoutput(p->output, p->tag))) {
++		if (p->mapped)
++			return 0;
++		if (p->control)
++			wl_resource_post_error(p->control, 0, "placement changed during launch");
++		wlr_xdg_toplevel_send_close(c->surface.xdg->toplevel);
++		return 1;
++	}
++	c->mon = m;
++	c->tags = p->tag;
++	if (!(c->output = strdup(m->wlr_output->name)))
++		die("strdup:");
++	c->isfloating = client_is_float_type(c);
++	client_set_scale(client_surface(c), m->wlr_output->scale);
++	resize(c, c->geom, 0);
++	if (!p->mapped && p->control)
++		dwl_control_v1_send_mapped(p->control, c->foreign_toplevel_handle->identifier);
++	p->mapped = 1;
++	return 1;
++}
++
++static void
++bindcontrol(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	static const struct dwl_control_v1_interface impl = { .place = place };
++	struct wl_resource *r = wl_resource_create(client, &dwl_control_v1_interface, version, id);
++	Monitor *m;
++	Client *c;
++
++	if (!r) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(r, &impl, NULL, NULL);
++	if (locked)
++		return;
++	wl_list_for_each(m, &mons, link)
++		if (m->wlr_output->enabled)
++			dwl_control_v1_send_output(r, m->wlr_output->name, TAGMASK,
++					m->tagset[m->seltags], m == selmon);
++	wl_list_for_each(c, &clients, link)
++		if (c->mon && c->foreign_toplevel_handle)
++			dwl_control_v1_send_window(r, c->foreign_toplevel_handle->identifier,
++					c->mon->wlr_output->name, c->tags,
++					seat->keyboard_state.focused_surface == client_surface(c), client_is_x11(c));
++}
+diff --git a/dwl.c b/dwl.c
+index 52c643a..74f31a5 100644
+--- a/dwl.c
++++ b/dwl.c
+@@ -611,6 +611,7 @@ static struct wlr_xwayland *xwayland;
+ #include "btrtile.h"
+ 
+ #include "ime.h"
++#include "control.h"
+ 
+ /* function implementations */
+ void
+@@ -654,6 +655,8 @@ applyrules(Client *c)
+ 	const Rule *r;
+ 	Monitor *mon = selmon, *m;
+ 
++	if (placehidden(c))
++		return;
+ 	appid = client_get_appid(c);
+ 	title = client_get_title(c);
+ 
+@@ -3381,6 +3384,8 @@ setup(void)
+             &new_virtual_pointer);
+ 
+ 	seat = wlr_seat_create(dpy, "seat0");
++	if (!wl_global_create(dpy, &dwl_control_v1_interface, 1, NULL, bindcontrol))
++		die("wl_global_create dwl_control_v1");
+ 	wl_signal_add(&seat->events.request_set_cursor, &request_cursor);
+ 	wl_signal_add(&seat->events.request_set_selection, &request_set_sel);
+ 	wl_signal_add(&seat->events.request_set_primary_selection, &request_set_psel);
+diff --git a/protocols/dwl-control-v1.xml b/protocols/dwl-control-v1.xml
+new file mode 100644
+index 0000000..1b54116
+--- /dev/null
++++ b/protocols/dwl-control-v1.xml
+@@ -0,0 +1,29 @@
++<protocol name="dwl_control_v1">
++  <interface name="dwl_control_v1" version="1">
++    <description summary="dwl tag snapshot and placement">
++      Binding sends one snapshot. Tag sets are bitmasks. Identifiers match
++      ext_foreign_toplevel_list_v1. Each fd is a new Wayland connection.
++    </description>
++    <event name="output">
++      <arg name="name" type="string"/>
++      <arg name="tag_mask" type="uint"/>
++      <arg name="visible" type="uint"/>
++      <arg name="selected" type="uint"/>
++    </event>
++    <event name="window">
++      <arg name="id_string" type="string"/>
++      <arg name="output" type="string"/>
++      <arg name="tag_mask" type="uint"/>
++      <arg name="focused" type="uint"/>
++      <arg name="x11" type="uint"/>
++    </event>
++    <request name="place">
++      <arg name="fd" type="fd"/>
++      <arg name="output" type="string"/>
++      <arg name="tag" type="uint"/>
++    </request>
++    <event name="mapped">
++      <arg name="id_string" type="string"/>
++    </event>
++  </interface>
++</protocol>

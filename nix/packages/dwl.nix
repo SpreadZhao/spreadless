@@ -71,6 +71,19 @@ stdenv.mkDerivation {
     cp ${configFile} config.h
   '';
 
+  postBuild = ''
+    xml="$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-transient-seat/ext-transient-seat-v1.xml"
+    wayland-scanner client-header protocols/dwl-control-v1.xml dwl-control-client.h
+    wayland-scanner client-header "$xml" transient-seat-client.h
+    wayland-scanner private-code "$xml" transient-seat.c
+    $CC -Wall -I. ${../../tools/dwlctl.c} dwl-control-v1-protocol.c transient-seat.c \
+      $(pkg-config --cflags --libs wayland-client) -o dwlctl
+  '';
+
+  postInstall = ''
+    install -Dm755 dwlctl "$out/bin/dwlctl"
+  '';
+
   outputs = [
     "out"
     "man"

@@ -23,7 +23,7 @@ The package and executable names are:
 
 | Package | Executable |
 | --- | --- |
-| `spread-dwl` | `dwl` |
+| `spread-dwl` | `dwl`, `dwlctl` |
 | `spread-slstatus` | `slstatus` |
 | `spreadless-queue` | `spreadless-queue` |
 
