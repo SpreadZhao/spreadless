@@ -1,11 +1,10 @@
 .direnv/
-.agents/
-.claude/
-.codex/
 .naw/
-.worktree/
+/.agents/skills/
+/.claude/skills/
 /AGENTS.md
 /CLAUDE.md
 /GEMINI.md
+.worktree/
 /result
 /result-*
