@@ -156,8 +156,8 @@ before replacing patches.
 
 The [spreadless skill](skills/spreadless/SKILL.md) documents fixup, autosquash,
 upstream upgrades and cleanup. Edit workspace instructions in `flake.nix` and
-skill sources in `skills/`; NAW generates `AGENTS.md`, `CLAUDE.md` and installed
-skill links.
+skill sources in `skills/`. NAW links `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and
+each target's skill directory to the generated files under `.naw/files/`.
 
 ```sh
 nix build --no-link .#spread-dwl .#spread-slstatus

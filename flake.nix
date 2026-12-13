@@ -35,8 +35,9 @@
           text = builtins.readFile ./scripts/spreadless-queue;
         };
       targets = [
-        "agents"
+        "codex"
         "claude"
+        "agy"
       ];
       workspace = naw.lib.mkWorkspace {
         inherit systems;
@@ -68,7 +69,8 @@
                 `name` start with a letter and contain one or two lowercase words, with
                 digits allowed, and at most 24 characters.
               - Edit workspace instructions in `flake.nix` and skill sources in `skills/`.
-                NAW generates `AGENTS.md`, `CLAUDE.md` and installed skill links.
+                NAW links `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and each target's
+                skill directory to the generated files under `.naw/files/`.
               - Write repository documentation, comments, help text and commits in English.
               - Remove each temporary worktree with `spreadless-queue PROGRAM clean`.
 
