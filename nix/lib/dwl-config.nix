@@ -62,6 +62,7 @@ let
       "9"
     ];
     logLevel = "WLR_ERROR";
+    externalX11Display = null;
     rules = [ ];
     layouts = [
       {
@@ -305,6 +306,10 @@ let
       /* logging */
       static int log_level = ${cfg.logLevel};
 
+      #ifndef XWAYLAND
+      static const char *const external_x11_display = ${cStrOrNull cfg.externalX11Display};
+      #endif
+
       static const Rule rules[] = {
       	/* app_id  title  tags mask  isfloating  monitor  floatw  floath  floaty */
       ${ruleLines}
@@ -476,6 +481,12 @@ let
       type = lib.types.singleLineStr;
       default = defaultConfig.logLevel;
       description = "wlroots log verbosity constant.";
+    };
+    externalX11Display = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching ":[0-9]+");
+      default = defaultConfig.externalX11Display;
+      example = ":0";
+      description = "Local X11 display for programs started by dwl when built without XWayland support.";
     };
     rules = lib.mkOption {
       type = lib.types.listOf (

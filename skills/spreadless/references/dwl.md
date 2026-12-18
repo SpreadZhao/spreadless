@@ -27,6 +27,7 @@
 | `04-monitor` | `monitor/power-wake` | Preferred-mode recovery and automatic wake of asleep outputs on input or session unlock |
 | `05-control` | `control/placement` | Tag snapshots and hidden placement for a supplied Wayland connection |
 | `05-control` | `control/transient-seat` | Transient seats and window-relative virtual input |
+| `06-session` | `session/external-display` | Set `DISPLAY` for an external X11 server after wlroots selects the backend |
 
 Feature patches add any required defaults to `config.def.h` so every commit in
 the queue compiles standalone.
@@ -41,11 +42,18 @@ Home Manager options are under `wayland.windowManager.dwl`.
 ## Configuration and behavior
 
 The Home Manager module installs `wayland.windowManager.dwl.finalPackage`.
-`package` selects the base derivation; `finalPackage` is that package with the
+`package` selects the base derivation. `finalPackage` is that package with the
 generated `config.h` and `xwayland.enable` applied. XWayland is enabled by
 default. The caller supplies the login entry, session lifecycle and status
 producer, and uses `systemd.variables` to import session variables into systemd
 and D-Bus.
+
+If the session launcher starts an external X11 server, set `xwayland.enable`
+to `false` and `externalX11Display` to the display name, such as `:0`. dwl
+sets `DISPLAY` in `run()` at the same point as notchoc's
+[setupenv patch](https://codeberg.org/dwl/dwl-patches/src/branch/main/patches/setupenv)
+so the startup command and key bindings inherit `DISPLAY` without affecting
+wlroots backend selection.
 
 `nix/lib/dwl-config.nix` defines options for all `config.h` fields:
 - Appearance and bar: `sloppyfocus`, `bypassSurfaceVisibility`, `borderpx`,

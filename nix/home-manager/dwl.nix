@@ -57,6 +57,7 @@ in
             colors
             tags
             logLevel
+            externalX11Display
             rules
             layouts
             monrules
@@ -80,6 +81,12 @@ in
   // dwlConfig.options;
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.externalX11Display == null || !cfg.xwayland.enable;
+        message = "Set wayland.windowManager.dwl.xwayland.enable to false when using externalX11Display.";
+      }
+    ];
     home.packages = [ cfg.finalPackage ];
   };
 }

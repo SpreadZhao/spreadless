@@ -93,9 +93,21 @@ individual imports. Importing a module leaves its program disabled until its
 `pkgs.spread-slstatus`.
 
 Use `wayland.windowManager.dwl.finalPackage` and
-`programs.slstatus.finalPackage` in the caller's session launcher. XWayland is
-enabled by default and can be disabled with
-`wayland.windowManager.dwl.xwayland.enable = false`.
+`programs.slstatus.finalPackage` in the caller's session launcher. The dwl
+module enables built-in XWayland by default. To use an external X11 server,
+start `xwayland-satellite :0` after dwl starts and configure the same
+display in Home Manager.
+
+```nix
+wayland.windowManager.dwl = {
+  enable = true;
+  xwayland.enable = false;
+  externalX11Display = ":0";
+};
+```
+
+dwl sets `DISPLAY` for the startup command and key bindings after wlroots
+selects the backend. Leave `DISPLAY` unset when starting dwl from a TTY.
 
 Each module renders a complete `config.h` at evaluation time and copies it into
 the source tree before building. Direct package overrides accept `settings` or a
