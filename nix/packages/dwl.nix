@@ -70,11 +70,14 @@ stdenv.mkDerivation {
 
   postBuild = ''
     xml="$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-transient-seat/ext-transient-seat-v1.xml"
+    vkxml="${wlroots_0_20.src}/protocol/virtual-keyboard-unstable-v1.xml"
     wayland-scanner client-header protocols/dwl-control-v1.xml dwl-control-client.h
     wayland-scanner client-header "$xml" transient-seat-client.h
     wayland-scanner private-code "$xml" transient-seat.c
-    $CC -Wall -I. ${../../tools/dwlctl.c} dwl-control-v1-protocol.c transient-seat.c \
-      $(pkg-config --cflags --libs wayland-client) -o dwlctl
+    wayland-scanner client-header "$vkxml" virtual-keyboard-client.h
+    wayland-scanner private-code "$vkxml" virtual-keyboard.c
+    $CC -Wall -I. ${../../tools/dwlctl.c} dwl-control-v1-protocol.c transient-seat.c virtual-keyboard.c \
+      $(pkg-config --cflags --libs wayland-client xkbcommon) -o dwlctl
   '';
 
   postInstall = ''

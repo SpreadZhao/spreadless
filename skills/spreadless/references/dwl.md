@@ -94,10 +94,14 @@ The dwl package builds `tools/dwlctl.c` against the compositor's
   Use a native Wayland process that consumes `WAYLAND_SOCKET`. Launchers
   that reuse an existing application may bypass placement.
 - `dwlctl key ID -- TEXT` and `dwlctl key ID -M ctrl -k s -m ctrl` run
-  `wtype` on the target's seat. `dwlctl pointer ID X Y click` and
-  `dwlctl pointer ID X Y scroll 5` use `wlrctl`. Coordinates are relative to
-  the target surface in logical units. Both helpers must be on the caller's
-  `PATH`.
+  `wtype` on the target's seat. `dwlctl xkey ID [-M MOD] [-m MOD] [-k KEY]... [-- TEXT...]`
+  sends key events directly over `zwp_virtual_keyboard_v1` with the default
+  XKB/evdev keymap. Use `xkey` for X11 windows through `xwayland-satellite`,
+  which ignores `wtype`'s custom keymap. It exits with an error before typing
+  if a character or keysym is missing from the keymap. `dwlctl pointer ID X Y click`
+  and `dwlctl pointer ID X Y scroll 5` use `wlrctl`. Coordinates are relative
+  to the target surface in logical units. `wtype` and `wlrctl` must be on the
+  caller's `PATH`.
 
 Applications started with `dwlctl spawn` keep a private seat for the lifetime
 of their Wayland connection. For other native Wayland windows, `dwlctl`
